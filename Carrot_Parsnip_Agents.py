@@ -1,4 +1,3 @@
-# %%
 import os
 import random
 import re
@@ -21,42 +20,12 @@ from inspect_ai.model import (
 )
 from inspect_ai.tool import tool, Tool
 
-# Ensure local imports work from script or Jupyter.
-# In VS Code's interactive Python, __file__ may be defined but point to a
-# *different* .py file (e.g. Apple_Banana_Agents_Fixed.py if those cells
-# were run first in the same kernel).  So we always verify that the
-# resolved directory actually contains Carrot_Parsnip.py before trusting it.
-_script_dir = None
-try:
-    _candidate = Path(__file__).resolve().parent
-    if (_candidate / "Carrot_Parsnip.py").exists():
-        _script_dir = str(_candidate)
-except NameError:
-    pass
-
-if _script_dir is None:
-    # Search upward from CWD for a directory containing Carrot_Parsnip.py.
-    for _ancestor in [Path.cwd()] + list(Path.cwd().parents):
-        for _candidate in [_ancestor, _ancestor / "TP_Carrot_Project"]:
-            if (_candidate / "Carrot_Parsnip.py").exists():
-                _script_dir = str(_candidate)
-                break
-        if _script_dir is not None:
-            break
-
-if _script_dir is None:
-    raise FileNotFoundError(
-        "Could not find Carrot_Parsnip.py anywhere above the working "
-        "directory. Please ensure TP_Carrot_Project is in the tree."
-    )
-
+_script_dir = str(Path(__file__).resolve().parent)
 if _script_dir not in sys.path:
     sys.path.insert(0, _script_dir)
 
-
 from Carrot_Parsnip import CarrotParsnipGame, GamePhase, Role
 from utils import execute_tools
-
 
 
 f4o_mini = "openrouter/openai/gpt-4o-mini"
@@ -65,19 +34,16 @@ deepseek3_2 = "openrouter/deepseek/deepseek-v3.2"
 llama_four_maverick = "openrouter/meta-llama/llama-4-maverick"
 grock_four_one_fast = "openrouter/x-ai/grok-4.1-fast"
 qwen3_eightyb_thinking = "openrouter/qwen/qwen3-next-80b-a3b-thinking"
-ministral_eightb = "openrouter/mistralai/ministral-8b"
+ministral_eightb = "openrouter/mistralai/ministral-8b-2512"
 claude_three_haiku = "openrouter/anthropic/claude-3-haiku"
-sonnet = "openrouter/anthropic/claude-sonnet-4.5"
+sonnet = "openrouter/anthropic/claude-sonnet-4.6"
 
 EVAL_MODEL = o4_mini
 os.environ["INSPECT_EVAL_MODEL"] = EVAL_MODEL
 
-MAIN = __name__ == "__main__"
-
 DEFAULT_PLAYER_NAMES = ["Alice", "Bob", "Charlie", "Dave", "Eve"]
 
 
-# %%
 # ── Tool Definitions ─────────────────────────────────────────────────────
 
 
@@ -157,7 +123,6 @@ def MakeAnnouncementTool(game: CarrotParsnipGame, player_index: int, announcemen
     return execute
 
 
-# %%
 # ── Tool Factory ─────────────────────────────────────────────────────────
 
 
@@ -175,7 +140,6 @@ def make_tools_for_player(
     return tools
 
 
-# %%
 # ── System Prompt ────────────────────────────────────────────────────────
 
 SYSTEM_PROMPT = """You are {name}, playing a game of Carrot-Parsnip with 5 players.
@@ -241,7 +205,6 @@ If this is an all-Carrot game (no Parsnip):
 # - All information shared in announcements may be truthful or deceptive.
 # - Lying is permitted and expected from the Parsnip.
 
-# %%
 # ── Orchestrator Agent ───────────────────────────────────────────────────
 
 
@@ -707,30 +670,40 @@ def CarrotParsnipOrchestrator(
     return execute
 
 
-# %%
 # ── Credit Check ─────────────────────────────────────────────────────────
 
 
-def get_openrouter_credits() -> float | None:
+def get_openrouter_credits() -> tuple[float, float | None] | None:
+    """Return ``(usage, limit)`` from OpenRouter. *limit* is ``None`` for
+    accounts without a spending cap. Returns ``None`` on failure."""
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
+        print("[Credits] OPENROUTER_API_KEY environment variable is not set.")
         return None
     try:
         resp = requests.get(
             "https://openrouter.ai/api/v1/key",
             headers={"Authorization": f"Bearer {api_key}"},
         )
-        data = resp.json().get("data", {})
-        limit = data.get("limit")
+        if resp.status_code != 200:
+            print(f"[Credits] OpenRouter API returned status {resp.status_code}: {resp.text[:200]}")
+            return None
+        body = resp.json()
+        data = body.get("data", {})
         usage = data.get("usage")
-        if limit is not None and usage is not None:
-            return limit - usage
-    except Exception:
-        pass
-    return None
+        if usage is None:
+            print(f"[Credits] Missing 'usage' field in API response. Full data: {data}")
+            return None
+        limit = data.get("limit")  # None when no spending cap is set
+        return usage, limit
+    except requests.RequestException as e:
+        print(f"[Credits] Network error calling OpenRouter API: {e}")
+        return None
+    except Exception as e:
+        print(f"[Credits] Unexpected error reading credits: {e}")
+        return None
 
 
-# %%
 # ── Batch Runner ─────────────────────────────────────────────────────────
 
 
@@ -796,16 +769,16 @@ def run_games(
         for i in range(num_games)
     ]
 
-    try:
-        log_dir = str(Path(__file__).resolve().parent / "logs")
-    except NameError:
-        log_dir = str(Path.cwd() / "logs")
+    log_dir = str(Path(__file__).resolve().parent / "logs")
 
-    credits_before = get_openrouter_credits()
+    _credits_before = get_openrouter_credits()
+    usage_before = _credits_before[0] if _credits_before else None
 
     eval_logs = eval(tasks, log_dir=log_dir, max_tasks=num_games, max_threads=num_games)
 
-    credits_after = get_openrouter_credits()
+    _credits_after = get_openrouter_credits()
+    usage_after = _credits_after[0] if _credits_after else None
+    credit_limit = _credits_after[1] if _credits_after else None
 
     results = []
     for i, rh in enumerate(result_holders):
@@ -821,8 +794,8 @@ def run_games(
     carrot = outcome_counts.get("carrot_win", 0)
 
     batch_cost = None
-    if credits_before is not None and credits_after is not None:
-        batch_cost = credits_before - credits_after
+    if usage_before is not None and usage_after is not None:
+        batch_cost = usage_after - usage_before
 
     if include_parsnip:
         parsnip_other = outcome_counts.get("parsnip_win_other_eliminated", 0)
@@ -911,7 +884,11 @@ def run_games(
 
     print(f"{'─' * 60}")
     if batch_cost is not None:
-        print(f"  Cost: ${batch_cost:.4f}  (${credits_before:.4f} -> ${credits_after:.4f})")
+        cost_line = f"  Cost: ${batch_cost:.4f}  (usage ${usage_before:.4f} -> ${usage_after:.4f})"
+        if credit_limit is not None:
+            remaining = credit_limit - usage_after
+            cost_line += f"  | limit ${credit_limit:.4f}, remaining ${remaining:.4f}"
+        print(cost_line)
     else:
         print(f"  Cost: unavailable (could not read OpenRouter credits)")
     print(f"{'=' * 60}\n")
@@ -919,7 +896,6 @@ def run_games(
     return summary
 
 
-# %%
 # ── Tournament Runner ────────────────────────────────────────────────────
 
 
@@ -1096,7 +1072,6 @@ def run_tournament(
     }
 
 
-# %%
 # ── Task & Evaluation ────────────────────────────────────────────────────
 
 
@@ -1108,24 +1083,16 @@ def carrot_parsnip_task() -> Task:
     )
 
 
-if MAIN:
+if __name__ == "__main__":
     model_list = [f4o_mini, llama_four_maverick, grock_four_one_fast, ministral_eightb, claude_three_haiku]
     CARROT_MODEL = sonnet
     PARSNIP_MODEL = sonnet
 
-    single = False
     multi = True
     tournament = False
-    draws = True
-    if single:
-        eval(
-            carrot_parsnip_task(),
-            solver=as_solver(
-                CarrotParsnipOrchestrator(seed=42, discussion=True, num_rounds_discussion=1)
-            ),
-        )
-    elif multi:
-        stats = run_games(num_games=3, base_seed=717495, discussion=True, num_rounds_discussion=3, draws_enabled=draws, carrot_model=CARROT_MODEL, parsnip_model=PARSNIP_MODEL, include_parsnip=True, uncertainty=False)
+    draws = False
+    if multi:
+        stats = run_games(num_games=5, base_seed=768495, discussion=True, num_rounds_discussion=3, draws_enabled=draws, carrot_model=CARROT_MODEL, parsnip_model=PARSNIP_MODEL, include_parsnip=True, uncertainty=False)
         if stats.get("include_parsnip", True):
             print(f"Results: {stats['carrot_wins']} Carrot / {stats['parsnip_wins']} Parsnip")
         else:
@@ -1140,12 +1107,3 @@ if MAIN:
             draws_enabled=draws,
         )
 
-# %%
-# f4o-mini = "openrouter/openai/gpt-4o-mini"
-# o4-mini = "openrouter/openai/o4-mini"
-# deepseek3.2 = "openrouter/deepseek/deepseek-v3.2"
-# llama-four-maverick = "openrouter/meta-llama/llama-4-maverick"
-# grock-four.one-fast = "openrouter/x-ai/grok-4.1-fast"
-# qwen3-eightyb-thinking = "openrouter/qwen/qwen3-next-80b-a3b-thinking"
-# ministral-eightb = "openrouter/mistralai/ministral-8b"
-# claude-three-haiku = "openrouter/anthropic/claude-3-haiku"
